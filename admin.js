@@ -63,11 +63,12 @@ function localApi(method, path, body) {
     const nom = String(body.nom || "").replace(/\s+/g, " ").trim().slice(0, 60), pw = String(body.pw || "").trim();
     if (nom.length < 2) return { status: 400, error: "nom_short" };
     if (pw.length < 4) return { status: 400, error: "pw_short" };
+    if (!/^(goethe|osd)-(A1|A2|B1|B2)$/.test(String(body.exam || ""))) return { status: 400, error: "exam_missing" };
     const w = nom.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z ]/g, " ").trim().split(/\s+/).filter(Boolean);
     const base = (w.sort((a, b) => b.length - a.length)[0] || "ELEVE").slice(0, 8); let id;
     do { id = base + "-" + (100 + Math.floor(Math.random() * 900)); } while (findUser(id));
     const finAt = new Date(Date.now() + 864e5).toISOString();
-    d.users[id] = { id, nom, pw, acces: ["*"], finAt, fin: finAt.slice(0, 10), actif: true, source: "inscription", role: "student", created: new Date().toISOString(), lastLogin: new Date().toISOString(), logins: 1 };
+    d.users[id] = { id, nom, pw, acces: [body.exam], finAt, fin: finAt.slice(0, 10), actif: true, source: "inscription", role: "student", created: new Date().toISOString(), lastLogin: new Date().toISOString(), logins: 1 };
     d.progress[id] = { results: {} }; demoSave(d);
     return { status: 200, ok: true, id, token: "local:" + id, user: pubU(d.users[id]), results: {} };
   }
@@ -114,6 +115,7 @@ const ERR = {
   expired: "Tapitra ny fidiranao. Antsoy ny H Conseil hanitarana azy. · Accès expiré : contactez H Conseil pour le prolonger.",
   nom_short: "Soraty ny anaranao. · Écris ton nom.",
   pw_short: "4 litera farafahakeliny ny teny miafina. · Mot de passe : 4 caractères minimum.",
+  exam_missing: "Safidio ny fanadinana sy ny ambaratonga. · Choisis ton examen et ton niveau.",
   pw_diff: "Tsy mitovy ny teny miafina roa. · Les deux mots de passe sont différents.",
   too_many: "Kaonty be loatra noforonina. Andramo rahampitso. · Trop d'inscriptions, réessayez demain.",
   register_closed: "Mihidy ny fisoratana anarana. · Inscription fermée, contactez H Conseil.",
@@ -138,13 +140,17 @@ function startSession(r) {
 }
 
 /* ---------- inscription libre (nom + mot de passe) ---------- */
+const REG = { inst: "", lv: "" };
+function regPick(k, v) { const keep = ["rnom", "rpw", "rpw2"].map(i => $("#" + i).value); REG[k] = v; render(); ["rnom", "rpw", "rpw2"].forEach((i, n) => $("#" + i).value = keep[n]); }
 function vRegister() {
   return `<div class="login"><div class="box">
     <div class="logo"><i>H</i><div>${esc(CFG.brand)}<small>Prüfungstrainer · Goethe & ÖSD</small></div></div>
     <h1>Hisoratra anarana · Créer un compte</h1>
-    <p class="muted">Anarana sy teny miafina ihany no ilaina. Mahazo <b>andro iray (24 ora)</b> maimaim-poana ianao hanandramana ny zava-drehetra.<br><span class="fr">Juste ton nom et un mot de passe. Tu as <b>24 h</b> d'accès gratuit à tout.</span></p>
+    <p class="muted">Anarana, fanadinana iray ary teny miafina ihany no ilaina. Mahazo <b>24 ora</b> maimaim-poana ianao amin'ilay ambaratonga nofidinao.<br><span class="fr">Ton nom, ton examen et un mot de passe. Tu as <b>24 h</b> d'accès gratuit au niveau choisi.</span></p>
     <form class="card" style="margin-top:16px" onsubmit="event.preventDefault();doRegister()">
       <label class="field"><span>Anarana · Nom et prénom</span><input id="rnom" autocomplete="name" placeholder="Rakoto Andry" maxlength="60"></label>
+      <div class="field"><span>Fanadinana · Examen</span><div class="row" style="gap:6px">${INSTS.map(([k, n]) => `<button type="button" class="tab ${REG.inst === k ? "on" : ""}" style="flex:1" onclick="regPick('inst','${k}')">${n}</button>`).join("")}</div></div>
+      <div class="field"><span>Ambaratonga · Niveau</span><div class="row" style="gap:6px">${LEVELS.map(l => `<button type="button" class="tab ${REG.lv === l ? "on" : ""}" style="flex:1" onclick="regPick('lv','${l}')">${l}</button>`).join("")}</div></div>
       <label class="field"><span>Teny miafina · Mot de passe (4 litera farafahakeliny · min. 4)</span><input id="rpw" type="password" autocomplete="new-password"></label>
       <label class="field"><span>Avereno ny teny miafina · Confirmer</span><input id="rpw2" type="password" autocomplete="new-password"></label>
       <div class="err" id="rerr"></div>
@@ -156,10 +162,11 @@ function vRegister() {
 async function doRegister() {
   const nom = $("#rnom").value.trim(), pw = $("#rpw").value.trim(), pw2 = $("#rpw2").value.trim(), btn = $("#rbtn"), E = t => $("#rerr").textContent = t;
   if (nom.length < 2) return E(ERR.nom_short);
+  if (!REG.inst || !REG.lv) return E(ERR.exam_missing);
   if (pw.length < 4) return E(ERR.pw_short);
   if (pw !== pw2) return E(ERR.pw_diff);
   btn.disabled = true; btn.innerHTML = '<span class="spin"></span>';
-  const r = await apiCall("POST", "register", { nom, pw });
+  const r = await apiCall("POST", "register", { nom, pw, exam: REG.inst + "-" + REG.lv });
   btn.disabled = false; btn.textContent = "Hamorona kaonty · Créer mon compte";
   if (!r.ok) return E(ERR[r.error] || ("Erreur : " + (r.error || r.status)));
   startSession(r);
@@ -167,6 +174,7 @@ async function doRegister() {
   modal(`<h3>🎉 Vita ny kaontinao! · Compte créé</h3>
     <p>Ity no <b>ID</b>-nao hidirana. Soraty na alao sary (capture) izy!<br><span class="fr">Voici ton identifiant : note-le ou fais une capture d'écran.</span></p>
     <div style="text-align:center;font-size:28px;font-weight:800;letter-spacing:1px;background:#f6f4ef;border-radius:12px;padding:14px;margin:8px 0">${esc(r.id)}</div>
+    <p class="small">🎓 <b>${esc(accesLabel(r.user.acces))}</b></p>
     <p class="small muted">⏳ Fidirana maimaim-poana hatramin'ny · Accès gratuit jusqu'au <b>${fin.toLocaleDateString("fr-FR")} ${fin.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</b>. Avy eo, antsoy ny H Conseil hanohizana. · Ensuite, contacte H Conseil pour continuer.</p>
     <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn ghost" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(r.id)}');toast('✓ Copié')">📋 Copier l'ID</button><div class="sp" style="flex:1"></div><button class="btn" onclick="closeModal()">Andao! · C'est parti</button></div>`);
 }

@@ -133,7 +133,7 @@ function vLogin(){
       <button class="btn" id="lbtn" style="width:100%">Hiditra · Connexion</button>
       <button type="button" class="btn ghost" style="width:100%;margin-top:8px" onclick="doTrial()">Andramana maimaim-poana · Essai gratuit</button>
     </form>
-    ${SRV.register!==false?`<div class="card" style="margin-top:12px;text-align:center"><b>Vaovao eto? · Nouveau ici ?</b><p class="small muted" style="margin:4px 0 8px">Mamorona kaonty: anarana + teny miafina, 24 ora maimaim-poana amin'ny zava-drehetra. · Crée ton compte : 24 h d'accès gratuit à tout.</p><button type="button" class="btn" style="width:100%" onclick="go('register')">📝 Hisoratra anarana · Créer un compte</button></div>`:""}
+    ${SRV.register!==false?`<div class="card" style="margin-top:12px;text-align:center"><b>Vaovao eto? · Nouveau ici ?</b><p class="small muted" style="margin:4px 0 8px">Mamorona kaonty ary safidio ny ambaratonganao: 24 ora maimaim-poana. · Crée ton compte, choisis ton niveau : 24 h d'accès gratuit.</p><button type="button" class="btn" style="width:100%" onclick="go('register')">📝 Hisoratra anarana · Créer un compte</button></div>`:""}
     <p class="small muted center" style="margin-top:14px">Mbola tsy manana kaonty? <a href="${waLink("Salama, te hisoratra amin'ny Prüfungstrainer aho (fanadinana: ...)")}" target="_blank" rel="noopener">Hisoratra anarana amin'ny WhatsApp</a></p>
   </div></div>`;
 }
