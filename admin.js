@@ -5,7 +5,7 @@
    Chargé AVANT app.js (utilise DB, S, render… au moment de l'appel).
    ========================================================= */
 
-const SRV = { mode: null };               // "server" | "local"
+const SRV = { mode: null, register: true };               // "server" | "local"
 const LEVELS = ["A1", "A2", "B1", "B2"], INSTS = [["goethe", "Goethe"], ["osd", "ÖSD"]];
 const isAdmin = () => !!(DB.user && DB.user.role === "admin");
 
@@ -17,6 +17,7 @@ async function detectServer() {
     const r = await fetch("/api/ping", { cache: "no-store" });
     const j = await r.json();
     SRV.mode = (r.ok && j.ok && j.configured) ? "server" : "local";
+    if (SRV.mode === "server") SRV.register = j.register !== false;
   } catch (e) { SRV.mode = "local"; }
   return SRV.mode;
 }
@@ -36,10 +37,11 @@ const DEMO_KEY = "hcf_admin_demo_v1";
 const demoDB = () => { try { return JSON.parse(localStorage.getItem(DEMO_KEY)) || { users: {}, progress: {} }; } catch (e) { return { users: {}, progress: {} }; } };
 const demoSave = d => { try { localStorage.setItem(DEMO_KEY, JSON.stringify(d)); } catch (e) {} };
 function genPwLocal() { const w = "abcdefghjkmnpqrstuvwxyz", d = "23456789"; let s = ""; for (let i = 0; i < 4; i++) s += w[Math.floor(Math.random() * w.length)]; for (let i = 0; i < 4; i++) s += d[Math.floor(Math.random() * d.length)]; return s; }
-const isExpired = fin => fin && new Date(fin + "T23:59:59") < new Date();
+const isExpired = fin => !!(fin && new Date(fin + "T23:59:59") < new Date());
+const uExpired = u => u.finAt ? new Date(u.finAt) < new Date() : isExpired(u.fin);
 function summaryOf(results) { let n = 0, sum = 0, ok = 0, last = ""; for (const k in results || {}) for (const m in results[k] || {}) { const x = results[k][m]; if (!x || typeof x.score !== "number") continue; n++; sum += x.score; if (x.score >= 60) ok++; if ((x.date || "") > last) last = x.date || ""; } return { modules: n, moyenne: n ? Math.round(sum / n) : null, reussis: ok, dernier: last }; }
 function mergeRes(a, b) { const out = JSON.parse(JSON.stringify(a || {})); for (const k in b || {}) { out[k] = out[k] || {}; for (const m in b[k]) { const x = out[k][m], y = b[k][m]; if (!x || (y.date || "") >= (x.date || "")) out[k][m] = y; } } return out; }
-const pubU = u => ({ id: u.id, nom: u.nom || "", tel: u.tel || "", acces: u.acces || [], fin: u.fin || "", actif: u.actif !== false, note: u.note || "", created: u.created || "", lastLogin: u.lastLogin || "", logins: u.logins || 0, role: u.role || "student", source: u.source || "" });
+const pubU = (u, adm) => ({ id: u.id, nom: u.nom || "", tel: u.tel || "", acces: u.acces || [], fin: u.fin || "", finAt: u.finAt || "", ...(adm ? { pw: u.pw || u.pass || "" } : {}), actif: u.actif !== false, note: u.note || "", created: u.created || "", lastLogin: u.lastLogin || "", logins: u.logins || 0, role: u.role || "student", source: u.source || "" });
 
 function localApi(method, path, body) {
   const d = demoDB(), parts = path.split("/"), tokId = (DB.token || "").replace(/^local:/, "");
@@ -52,12 +54,24 @@ function localApi(method, path, body) {
     const u = findUser(id);
     if (!u || (u.pw || u.pass) !== pw) return { status: 401, error: "bad_login" };
     if (u.actif === false) return { status: 403, error: "blocked" };
-    if (isExpired(u.fin)) return { status: 403, error: "expired", fin: u.fin };
+    if (uExpired(u)) return { status: 403, error: "expired", fin: u.fin };
     if (d.users[id]) { d.users[id].lastLogin = new Date().toISOString(); d.users[id].logins = (d.users[id].logins || 0) + 1; }
     d.progress[id] = d.progress[id] || { results: {} }; demoSave(d);
     return { status: 200, ok: true, token: "local:" + id, user: pubU(u), results: d.progress[id].results };
   }
-  if (path === "me") { const u = tokId === "ADMIN" ? { id: "ADMIN", role: "admin", acces: ["*"] } : findUser(tokId); return u && u.actif !== false && !isExpired(u.fin) ? { status: 200, ok: true, user: pubU(u) } : { status: 401, error: "auth" }; }
+  if (path === "register") {
+    const nom = String(body.nom || "").replace(/\s+/g, " ").trim().slice(0, 60), pw = String(body.pw || "").trim();
+    if (nom.length < 2) return { status: 400, error: "nom_short" };
+    if (pw.length < 4) return { status: 400, error: "pw_short" };
+    const w = nom.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z ]/g, " ").trim().split(/\s+/).filter(Boolean);
+    const base = (w.sort((a, b) => b.length - a.length)[0] || "ELEVE").slice(0, 8); let id;
+    do { id = base + "-" + (100 + Math.floor(Math.random() * 900)); } while (findUser(id));
+    const finAt = new Date(Date.now() + 864e5).toISOString();
+    d.users[id] = { id, nom, pw, acces: ["*"], finAt, fin: finAt.slice(0, 10), actif: true, source: "inscription", role: "student", created: new Date().toISOString(), lastLogin: new Date().toISOString(), logins: 1 };
+    d.progress[id] = { results: {} }; demoSave(d);
+    return { status: 200, ok: true, id, token: "local:" + id, user: pubU(d.users[id]), results: {} };
+  }
+  if (path === "me") { const u = tokId === "ADMIN" ? { id: "ADMIN", role: "admin", acces: ["*"] } : findUser(tokId); return u && u.actif !== false && !uExpired(u) ? { status: 200, ok: true, user: pubU(u) } : { status: 401, error: "auth" }; }
   if (path === "progress") {
     if (!tokId || tokId === "ADMIN") return { status: 200, ok: true, results: {} };
     const cur = d.progress[tokId] || { results: {} };
@@ -68,9 +82,9 @@ function localApi(method, path, body) {
     if (tokId !== "ADMIN") return { status: 401, error: "auth" };
     if (parts[1] === "students" && method === "GET" && !parts[2]) {
       const all = { ...Object.fromEntries(cfgUsers.map(u => [u.id, u])), ...d.users };
-      return { status: 200, ok: true, students: Object.values(all).map(u => { const p = d.progress[u.id] || {}; return { ...pubU(u), progres: summaryOf(p.results), vocabAcquis: p.vocabAcquis || 0, updated: p.updated || "" }; }).sort((a, b) => a.id.localeCompare(b.id)) };
+      return { status: 200, ok: true, students: Object.values(all).map(u => { const p = d.progress[u.id] || {}; return { ...pubU(u, 1), progres: summaryOf(p.results), vocabAcquis: p.vocabAcquis || 0, updated: p.updated || "" }; }).sort((a, b) => a.id.localeCompare(b.id)) };
     }
-    if (parts[1] === "students" && method === "GET") { const id = parts[2]; const u = findUser(id); if (!u) return { status: 404, error: "not_found" }; const p = d.progress[id] || {}; return { status: 200, ok: true, student: pubU(u), results: p.results || {}, vocabAcquis: p.vocabAcquis || 0, updated: p.updated || "" }; }
+    if (parts[1] === "students" && method === "GET") { const id = parts[2]; const u = findUser(id); if (!u) return { status: 404, error: "not_found" }; const p = d.progress[id] || {}; return { status: 200, ok: true, student: pubU(u, 1), results: p.results || {}, vocabAcquis: p.vocabAcquis || 0, updated: p.updated || "" }; }
     if (parts[1] === "students" && method === "POST") {
       const id = String(body.id || "").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 32);
       if (!id || id === "ADMIN" || id === "ESSAI") return { status: 400, error: "bad_id" };
@@ -79,9 +93,10 @@ function localApi(method, path, body) {
       if (!old && cfg) old = { ...cfg, pw: cfg.pass, source: "" }; // une modification copie le compte config.js dans la démo
       const u = old || { id, created: new Date().toISOString(), role: "student" };
       ["nom", "tel", "note", "fin"].forEach(f => { if (body[f] !== undefined) u[f] = String(body[f]); });
+      if (body.fin !== undefined) delete u.finAt;
       if (body.acces !== undefined) u.acces = body.acces; if (body.actif !== undefined) u.actif = !!body.actif;
       let pw = null; if (body.pw || !old) { pw = body.pw || genPwLocal(); u.pw = pw; }
-      delete u.pass; d.users[id] = u; demoSave(d); return { status: 200, ok: true, student: pubU(u), ...(pw ? { pw } : {}) };
+      delete u.pass; d.users[id] = u; demoSave(d); return { status: 200, ok: true, student: pubU(u, 1), ...(pw ? { pw } : {}) };
     }
     if (parts[1] === "students" && method === "DELETE") { delete d.users[parts[2]]; delete d.progress[parts[2]]; demoSave(d); return { status: 200, ok: true }; }
     if (parts[1] === "resetprogress") { delete d.progress[body.id]; demoSave(d); return { status: 200, ok: true }; }
@@ -96,7 +111,12 @@ function restoreUserData(id) { let o = {}; try { o = JSON.parse(localStorage.get
 const ERR = {
   bad_login: "Diso ny ID na ny teny miafina. · Identifiant ou mot de passe incorrect.",
   blocked: "Voasakana ny kaontinao. Antsoy ny H Conseil. · Compte bloqué, contactez H Conseil.",
-  expired: "Tapitra ny fidiranao. · Accès expiré.",
+  expired: "Tapitra ny fidiranao. Antsoy ny H Conseil hanitarana azy. · Accès expiré : contactez H Conseil pour le prolonger.",
+  nom_short: "Soraty ny anaranao. · Écris ton nom.",
+  pw_short: "4 litera farafahakeliny ny teny miafina. · Mot de passe : 4 caractères minimum.",
+  pw_diff: "Tsy mitovy ny teny miafina roa. · Les deux mots de passe sont différents.",
+  too_many: "Kaonty be loatra noforonina. Andramo rahampitso. · Trop d'inscriptions, réessayez demain.",
+  register_closed: "Mihidy ny fisoratana anarana. · Inscription fermée, contactez H Conseil.",
   locked: "Diso imbetsaka: andraso 15 minitra. · Trop d'essais, réessayez dans 15 min.",
   offline: "Tsy misy Internet. · Pas de connexion.",
   not_configured: "Mbola tsy vonona ny serveur. · Serveur pas encore configuré."
@@ -106,12 +126,49 @@ async function doLogin() {
   if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span>'; }
   const r = await apiCall("POST", "login", { id, pw });
   if (btn) { btn.disabled = false; btn.textContent = "Hiditra · Connexion"; }
-  if (!r.ok) { $("#lerr").textContent = (ERR[r.error] || ERR.bad_login) + (r.fin ? " (" + r.fin + ")" : ""); return; }
+  if (!r.ok) { $("#lerr").innerHTML = esc(ERR[r.error] || ERR.bad_login) + (r.error === "expired" ? ` <a target="_blank" rel="noopener" href="${waLink("Salama, te hanitatra ny fidirako amin'ny Prüfungstrainer aho. ID : " + id)}">📲 WhatsApp</a>` : ""); return; }
+  startSession(r);
+}
+function startSession(r) {
   DB.token = r.token; DB.user = { ...r.user, role: r.user.role || "student" };
   restoreUserData(DB.user.id);
   DB.results = mergeRes(DB.results, r.results || {});
   const f = (DB.user.acces || [])[0] || ""; if (f.startsWith("osd")) S.inst = DB.inst = "osd"; else if (f.startsWith("goethe")) S.inst = DB.inst = "goethe";
   AD.list = null; save(); go(isAdmin() ? "admin" : "home"); syncNow();
+}
+
+/* ---------- inscription libre (nom + mot de passe) ---------- */
+function vRegister() {
+  return `<div class="login"><div class="box">
+    <div class="logo"><i>H</i><div>${esc(CFG.brand)}<small>Prüfungstrainer · Goethe & ÖSD</small></div></div>
+    <h1>Hisoratra anarana · Créer un compte</h1>
+    <p class="muted">Anarana sy teny miafina ihany no ilaina. Mahazo <b>andro iray (24 ora)</b> maimaim-poana ianao hanandramana ny zava-drehetra.<br><span class="fr">Juste ton nom et un mot de passe. Tu as <b>24 h</b> d'accès gratuit à tout.</span></p>
+    <form class="card" style="margin-top:16px" onsubmit="event.preventDefault();doRegister()">
+      <label class="field"><span>Anarana · Nom et prénom</span><input id="rnom" autocomplete="name" placeholder="Rakoto Andry" maxlength="60"></label>
+      <label class="field"><span>Teny miafina · Mot de passe (4 litera farafahakeliny · min. 4)</span><input id="rpw" type="password" autocomplete="new-password"></label>
+      <label class="field"><span>Avereno ny teny miafina · Confirmer</span><input id="rpw2" type="password" autocomplete="new-password"></label>
+      <div class="err" id="rerr"></div>
+      <button class="btn" id="rbtn" style="width:100%">Hamorona kaonty · Créer mon compte</button>
+      <button type="button" class="btn ghost" style="width:100%;margin-top:8px" onclick="go('login')">← Efa manana kaonty · J'ai déjà un compte</button>
+    </form>
+  </div></div>`;
+}
+async function doRegister() {
+  const nom = $("#rnom").value.trim(), pw = $("#rpw").value.trim(), pw2 = $("#rpw2").value.trim(), btn = $("#rbtn"), E = t => $("#rerr").textContent = t;
+  if (nom.length < 2) return E(ERR.nom_short);
+  if (pw.length < 4) return E(ERR.pw_short);
+  if (pw !== pw2) return E(ERR.pw_diff);
+  btn.disabled = true; btn.innerHTML = '<span class="spin"></span>';
+  const r = await apiCall("POST", "register", { nom, pw });
+  btn.disabled = false; btn.textContent = "Hamorona kaonty · Créer mon compte";
+  if (!r.ok) return E(ERR[r.error] || ("Erreur : " + (r.error || r.status)));
+  startSession(r);
+  const fin = new Date(r.user.finAt || Date.now() + 864e5);
+  modal(`<h3>🎉 Vita ny kaontinao! · Compte créé</h3>
+    <p>Ity no <b>ID</b>-nao hidirana. Soraty na alao sary (capture) izy!<br><span class="fr">Voici ton identifiant : note-le ou fais une capture d'écran.</span></p>
+    <div style="text-align:center;font-size:28px;font-weight:800;letter-spacing:1px;background:#f6f4ef;border-radius:12px;padding:14px;margin:8px 0">${esc(r.id)}</div>
+    <p class="small muted">⏳ Fidirana maimaim-poana hatramin'ny · Accès gratuit jusqu'au <b>${fin.toLocaleDateString("fr-FR")} ${fin.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</b>. Avy eo, antsoy ny H Conseil hanohizana. · Ensuite, contacte H Conseil pour continuer.</p>
+    <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn ghost" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(r.id)}');toast('✓ Copié')">📋 Copier l'ID</button><div class="sp" style="flex:1"></div><button class="btn" onclick="closeModal()">Andao! · C'est parti</button></div>`);
 }
 function logout() { stashUserData(); AD.list = null; AD.detail = null; Object.assign(DB, { user: null, token: null, results: {}, vocab: {}, drafts: {}, notes: {}, ai: {} }); save(); go("login"); }
 
@@ -140,7 +197,8 @@ async function boot() {
 /* =========================================================
    ESPACE ADMIN
    ========================================================= */
-const AD = { list: null, q: "", filter: "all", loading: false, detail: null };
+const AD = { list: null, q: "", filter: "all", loading: false, detail: null, show: {} };
+const pwCell = s => s.pw ? `<span style="font-family:monospace">${AD.show[s.id] ? esc(s.pw) : "••••••"}</span> <button class="btn ghost sm" style="padding:2px 8px" onclick="AD.show['${esc(s.id)}']=!AD.show['${esc(s.id)}'];render()">${AD.show[s.id] ? "🙈" : "👁"}</button>` : `<span class="muted" title="Compte créé avant la v3.4 : visible après sa prochaine connexion, ou donne un nouveau mot de passe">—</span>`;
 async function adminLoad() {
   AD.loading = true; render();
   const r = await apiCall("GET", "admin/students");
@@ -153,7 +211,8 @@ const daysLeft = fin => fin ? Math.ceil((new Date(fin + "T23:59:59") - new Date(
 function statusPill(s) {
   if (!s.actif) return `<span class="pill r">⏸ Voasakana · Bloqué</span>`;
   const d = daysLeft(s.fin);
-  if (d !== null && d < 0) return `<span class="pill r">⌛ Tapitra · Expiré</span>`;
+  if (uExpired(s)) return `<span class="pill r">⌛ Tapitra · Expiré</span>`;
+  if (s.finAt) { const h = Math.max(1, Math.ceil((new Date(s.finAt) - Date.now()) / 36e5)); return `<span class="pill o">⏳ Essai · ${h} h</span>`; }
   if (d !== null && d <= 14) return `<span class="pill o">⚠️ ${d} j</span>`;
   return `<span class="pill g">✓ Mavitrika · Actif</span>`;
 }
@@ -164,18 +223,20 @@ function vAdmin() {
   if (!isAdmin()) return vHome();
   if (AD.list === null && !AD.loading) setTimeout(adminLoad, 0);
   const L = AD.list || [], q = AD.q.toLowerCase();
-  const act = L.filter(s => s.actif && !isExpired(s.fin)).length, exp = L.filter(s => isExpired(s.fin)).length;
+  const act = L.filter(s => s.actif && !uExpired(s)).length, exp = L.filter(s => uExpired(s)).length;
   const week = L.filter(s => s.lastLogin && Date.now() - new Date(s.lastLogin) < 7 * 864e5).length;
+  const inscr = L.filter(s => s.source === "inscription" && s.finAt).length;
   const soon = L.filter(s => { const d = daysLeft(s.fin); return s.actif && d !== null && d >= 0 && d <= 14; }).length;
   const shown = L.filter(s => (!q || (s.id + " " + s.nom + " " + s.tel).toLowerCase().includes(q))
-    && (AD.filter === "all" || (AD.filter === "actif" && s.actif && !isExpired(s.fin)) || (AD.filter === "expire" && (isExpired(s.fin) || !s.actif)) || (AD.filter === "bientot" && s.actif && daysLeft(s.fin) !== null && daysLeft(s.fin) >= 0 && daysLeft(s.fin) <= 14)));
+    && (AD.filter === "all" || (AD.filter === "inscrits" && s.source === "inscription" && s.finAt) || (AD.filter === "actif" && s.actif && !uExpired(s)) || (AD.filter === "expire" && (uExpired(s) || !s.actif)) || (AD.filter === "bientot" && s.actif && daysLeft(s.fin) !== null && daysLeft(s.fin) >= 0 && daysLeft(s.fin) <= 14)));
   const demo = SRV.mode === "local" ? `<div class="card" style="background:#fff7e6;border-color:#f5c26b;margin-top:12px"><b>🧪 Mode démo (aperçu)</b><p class="small" style="margin:4px 0 0">Tsy misy serveur eto: ireo kaonty noforoninao dia ao amin'ity navigateur ity ihany. Rehefa ao amin'ny Netlify (miaraka amin'ny ADMIN_PASSWORD) dia voatahiry ao amin'ny serveur avokoa.<br><span class="fr">Pas de serveur ici : les comptes créés restent dans ce navigateur. Sur Netlify avec ADMIN_PASSWORD, tout est enregistré sur le serveur.</span></p></div>` : "";
   const cards = shown.map(s => {
     const p = s.progres || {};
     return `<div class="card adm" style="margin-top:10px">
-      <div class="row" style="justify-content:space-between;align-items:flex-start"><div><b style="font-size:16px">${esc(s.id)}</b> ${s.source ? `<span class="pill">config.js</span>` : ""}<div class="muted small">${esc(s.nom || "—")}${s.tel ? " · " + esc(s.tel) : ""}</div></div>${statusPill(s)}</div>
+      <div class="row" style="justify-content:space-between;align-items:flex-start"><div><b style="font-size:16px">${esc(s.id)}</b> ${s.source === "inscription" ? `<span class="pill o">📝 inscrit</span>` : s.source ? `<span class="pill">config.js</span>` : ""}<div class="muted small">${esc(s.nom || "—")}${s.tel ? " · " + esc(s.tel) : ""}</div></div>${statusPill(s)}</div>
       <div class="small" style="margin-top:8px;display:grid;grid-template-columns:1fr 1fr;gap:4px 12px">
-        <span>🎓 ${esc(accesLabel(s.acces))}</span><span>📅 → ${fmtDate(s.fin)}</span>
+        <span>👤 ID <b style="font-family:monospace">${esc(s.id)}</b></span><span>🔑 ${pwCell(s)}</span>
+        <span>🎓 ${esc(accesLabel(s.acces))}</span><span>📅 → ${s.finAt ? new Date(s.finAt).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : fmtDate(s.fin)}</span>
         <span>🔑 ${since(s.lastLogin)} (${s.logins || 0}×)</span><span>📊 ${p.modules || 0} modules${p.moyenne != null ? ` · moy. <b>${p.moyenne}</b>` : ""}</span>
       </div>
       <div class="row" style="margin-top:10px;gap:6px;flex-wrap:wrap">
@@ -189,7 +250,7 @@ function vAdmin() {
   return topbar(`<button class="btn ghost sm" onclick="go('home')">📚 Examens</button><button class="btn ghost sm" onclick="logout()">Hivoaka</button>`) + `<div class="wrap">
     <div class="hero"><h1>🛠️ Espace admin</h1><p>Mitantana ny mpianatra · Gérer les élèves, leurs accès et leurs résultats.</p></div>${demo}
     <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
-      ${[["👥", L.length, "élèves"], ["✓", act, "actifs"], ["🔑", week, "connectés 7 j"], ["⚠️", soon, "expirent ≤14 j"], ["⌛", exp, "expirés"]].map(([i, n, t]) => `<div class="card" style="padding:10px 4px;text-align:center;margin:0"><div style="font-size:22px;font-weight:700">${i} ${n}</div><div class="small muted">${t}</div></div>`).join("")}
+      ${[["👥", L.length, "élèves"], ["📝", inscr, "essais 24 h"], ["✓", act, "actifs"], ["🔑", week, "connectés 7 j"], ["⚠️", soon, "expirent ≤14 j"], ["⌛", exp, "expirés"]].map(([i, n, t]) => `<div class="card" style="padding:10px 4px;text-align:center;margin:0"><div style="font-size:22px;font-weight:700">${i} ${n}</div><div class="small muted">${t}</div></div>`).join("")}
     </div>
     <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
       <button class="btn" onclick="adminEdit(null)">➕ Mpianatra vaovao · Nouvel élève</button>
@@ -199,7 +260,7 @@ function vAdmin() {
     </div>
     <div class="card" style="margin-top:12px;padding:10px">
       <input id="adq" placeholder="🔍 Hitady · Rechercher (ID, nom, téléphone)" value="${esc(AD.q)}" oninput="AD.q=this.value;clearTimeout(AD._t);AD._t=setTimeout(()=>{render();const e=$('#adq');e.focus();e.setSelectionRange(e.value.length,e.value.length)},250)" style="width:100%;padding:10px;border:1px solid var(--line,#ddd);border-radius:10px;font:inherit">
-      <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">${[["all", "Rehetra · Tous"], ["actif", "Actifs"], ["bientot", "Expirent bientôt"], ["expire", "Expirés / bloqués"]].map(([k, t]) => `<button class="tab ${AD.filter === k ? "on" : ""}" onclick="AD.filter='${k}';render()">${t}</button>`).join("")}</div>
+      <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">${[["all", "Rehetra · Tous"], ["inscrits", "📝 Nouveaux inscrits"], ["actif", "Actifs"], ["bientot", "Expirent bientôt"], ["expire", "Expirés / bloqués"]].map(([k, t]) => `<button class="tab ${AD.filter === k ? "on" : ""}" onclick="AD.filter='${k}';render()">${t}</button>`).join("")}</div>
     </div>
     ${AD.loading ? `<p class="center muted" style="margin-top:20px"><span class="spin"></span> Chargement…</p>` : AD.err ? `<p class="err">${esc(AD.err)}</p>` : shown.length ? cards : `<p class="center muted" style="margin-top:20px">Tsy misy mpianatra · Aucun élève${q ? " pour cette recherche" : ""}.</p>`}
   </div>`;
@@ -247,7 +308,7 @@ function credText(s, pw) {
 }
 function showCredentials(s, pw) {
   const t = credText(s, pw), tel = String(s.tel || "").replace(/[^\d]/g, "");
-  modal(`<h3>🔑 Fidirana · Identifiants</h3><p class="small muted">Alefaso amin'ny mpianatra. Ity teny miafina ity dia tsy hiseho intsony. · Envoie-les à l'élève : ce mot de passe ne sera plus affiché.</p>
+  modal(`<h3>🔑 Fidirana · Identifiants</h3><p class="small muted">Alefaso amin'ny mpianatra. Tu retrouves ce mot de passe à tout moment dans la liste (👁).</p>
     <pre style="white-space:pre-wrap;background:#f6f4ef;padding:12px;border-radius:10px;font-size:14px">${esc(t)}</pre>
     <div class="row" style="gap:6px;flex-wrap:wrap"><a class="btn wa" target="_blank" rel="noopener" href="https://wa.me/${tel}?text=${encodeURIComponent(t)}">📲 WhatsApp</a><button class="btn ghost" onclick="navigator.clipboard&&navigator.clipboard.writeText(${esc(JSON.stringify(t))});toast('✓ Copié')">📋 Copier</button><button class="btn ghost" onclick="closeModal()">OK</button></div>`);
 }
@@ -303,7 +364,7 @@ function vAdminStudent() {
     blocks.push(`<div class="card" style="margin-top:12px;overflow-x:auto"><h3 style="font-size:16px;margin:0 0 8px">${iname} ${lv} · ${esc(lvl.titre || "")}</h3><table class="t"><tr><th>Modellsatz</th>${mods.map(m => `<th>${MODS[m].de}</th>`).join("")}</tr>
       ${sets.map(st => { const r = R[inst + "-" + lv + "|" + st.id]; return `<tr><td><b>${esc(st.titre)}</b></td>${mods.map(m => r[m] ? `<td><span class="pill ${r[m].score >= 60 ? "g" : "r"}">${r[m].score}</span><div class="small muted">${fmtDate(r[m].date)}${r[m].self ? " · auto" : ""}</div></td>` : `<td class="muted small">—</td>`).join("")}</tr>`; }).join("")}</table></div>`);
   }
-  return head + `<div class="hero"><h1>${esc(s.id)} ${statusPill(s)}</h1><p>${esc(s.nom || "")}${s.tel ? " · " + esc(s.tel) : ""}<br>🎓 ${esc(accesLabel(s.acces))} · 📅 jusqu'au ${fmtDate(s.fin)}${s.note ? "<br>📝 " + esc(s.note) : ""}</p></div>
+  return head + `<div class="hero"><h1>${esc(s.id)} ${statusPill(s)}</h1><p>${esc(s.nom || "")}${s.tel ? " · " + esc(s.tel) : ""}<br>👤 ID <b>${esc(s.id)}</b> · 🔑 ${pwCell(s)}<br>🎓 ${esc(accesLabel(s.acces))} · 📅 jusqu'au ${fmtDate(s.fin)}${s.note ? "<br>📝 " + esc(s.note) : ""}</p></div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(74px,1fr));gap:8px;margin-top:12px">${[["📊", sm.modules, "modules faits"], ["⭐", sm.moyenne ?? "—", "moyenne"], ["✓", sm.reussis, "≥ 60 %"], ["🃏", D.vocabAcquis || 0, "mots acquis"], ["🔑", s.logins || 0, "connexions"]].map(([i, n, t]) => `<div class="card" style="padding:10px 4px;text-align:center;margin:0"><div style="font-size:20px;font-weight:700">${i} ${n}</div><div class="small muted">${t}</div></div>`).join("")}</div>
     <p class="small muted" style="margin-top:8px">Dernière connexion : ${s.lastLogin ? fmtDate(s.lastLogin) + " (" + since(s.lastLogin) + ")" : "jamais"} · Dernier exercice : ${fmtDate(sm.dernier)} · Créé le ${fmtDate(s.created)}</p>
     ${blocks.length ? blocks.join("") : `<div class="card" style="margin-top:12px"><p class="muted center">Mbola tsy nanao fanazaran-tena · Aucun exercice terminé pour l'instant.</p></div>`}
@@ -319,8 +380,8 @@ function adminResetProgress(id) {
 
 /* ---------- export / import ---------- */
 function adminCsv() {
-  const rows = [["ID", "Nom", "Téléphone", "Accès", "Fin", "Statut", "Dernière connexion", "Connexions", "Modules faits", "Moyenne", "Réussis (≥60)", "Note"]];
-  (AD.list || []).forEach(s => rows.push([s.id, s.nom, s.tel, accesLabel(s.acces), s.fin, !s.actif ? "bloqué" : isExpired(s.fin) ? "expiré" : "actif", s.lastLogin ? s.lastLogin.slice(0, 10) : "", s.logins || 0, (s.progres || {}).modules || 0, (s.progres || {}).moyenne ?? "", (s.progres || {}).reussis || 0, s.note]));
+  const rows = [["ID", "Mot de passe", "Nom", "Téléphone", "Accès", "Fin", "Statut", "Dernière connexion", "Connexions", "Modules faits", "Moyenne", "Réussis (≥60)", "Note"]];
+  (AD.list || []).forEach(s => rows.push([s.id, s.pw || "", s.nom, s.tel, accesLabel(s.acces), s.fin, !s.actif ? "bloqué" : uExpired(s) ? "expiré" : "actif", s.lastLogin ? s.lastLogin.slice(0, 10) : "", s.logins || 0, (s.progres || {}).modules || 0, (s.progres || {}).moyenne ?? "", (s.progres || {}).reussis || 0, s.note]));
   const csv = "﻿" + rows.map(r => r.map(v => '"' + String(v ?? "").replace(/"/g, '""') + '"').join(";")).join("\n");
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" })); a.download = "eleves-pruefungstrainer-" + new Date().toISOString().slice(0, 10) + ".csv"; a.click();
 }

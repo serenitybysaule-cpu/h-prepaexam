@@ -1,4 +1,4 @@
-PRÜFUNGSTRAINER v3.3 — H Conseil & Formation
+PRÜFUNGSTRAINER v3.4 — H Conseil & Formation
 =============================================
 
 CONTENU DU DOSSIER
@@ -24,11 +24,27 @@ CONTENU DU DOSSIER
   Puis Deploys → Trigger deploy.
   La base de données (Netlify Blobs) est intégrée à Netlify : rien d'autre à créer.
 
-3) ESPACE ADMIN
+3) INSCRIPTION LIBRE DES ÉLÈVES (nouveau v3.4)
+  - Sur l'écran de connexion : bouton « Créer un compte ».
+  - L'élève donne seulement son nom et choisit un mot de passe (pas de mail, pas de téléphone).
+  - Il reçoit un ID automatique (ex. RAKOTOMA-764) à noter, et il est connecté tout de suite.
+  - Il a 24 h d'accès à tous les examens. Ensuite il ne peut plus se connecter :
+    un bouton WhatsApp lui propose de te contacter.
+  - Dans l'espace admin, filtre « Nouveaux inscrits » : tu vois son ID et son mot de passe (👁).
+    Pour le garder : ✏️ Modifier (choisir ses examens + date de fin) ou ➕ Prolonger.
+    Dès que tu fixes une date, l'essai de 24 h est remplacé par ta date.
+  - Réglages facultatifs dans Netlify (Environment variables) :
+      REGISTER        = off            → ferme l'inscription libre
+      REGISTER_HOURS  = 48             → durée de l'essai en heures (défaut 24)
+      REGISTER_ACCESS = goethe-B1,osd-B1 → examens ouverts pendant l'essai (défaut : tout)
+  - Anti-abus : 5 inscriptions maximum par connexion Internet et par 24 h.
+
+4) ESPACE ADMIN
   - Va sur le site, connecte-toi avec   ID : ADMIN   mot de passe : ta valeur ADMIN_PASSWORD.
   - Tu arrives dans l'espace admin. Tu peux :
       • créer un élève (ID, nom, WhatsApp, examens ouverts, date de fin, note interne)
         → le mot de passe est généré et un bouton l'envoie directement par WhatsApp ;
+      • voir l'ID et le mot de passe de chaque élève (bouton 👁) — aussi dans l'export CSV ;
       • prolonger un accès (+1, +3, +6, +12 mois), bloquer / débloquer, supprimer ;
       • donner un nouveau mot de passe (l'élève est alors déconnecté partout) ;
       • voir pour chaque élève : connexions, modules faits, scores par Modellsatz, mots acquis ;
@@ -36,20 +52,25 @@ CONTENU DU DOSSIER
   - Bouton « Importer config.js » : copie sur le serveur les comptes encore listés dans
     config.js (avec leur mot de passe actuel). Ensuite, vide cette liste dans config.js.
 
-4) CE QUI CHANGE POUR LES ÉLÈVES
+5) CE QUI CHANGE POUR LES ÉLÈVES
   - Ils se connectent comme avant (ID + mot de passe).
   - Leurs résultats sont enregistrés sur le serveur : ils les retrouvent sur un autre
     téléphone, et toi tu les vois dans l'espace admin.
   - Si leur accès expire ou si tu les bloques, ils sont déconnectés.
   - Gemini (correction Schreiben, explications) n'est utilisable qu'en étant connecté.
 
-5) SÉCURITÉ
-  - Les mots de passe sont chiffrés (scrypt) sur le serveur ; personne ne peut les lire,
-    même pas toi : en cas d'oubli, tu en donnes un nouveau.
+6) SÉCURITÉ
+  - Les mots de passe sont enregistrés chiffrés sur le serveur. Seul le compte ADMIN peut
+    les afficher ; un élève ne voit jamais celui d'un autre.
+  - Comptes créés avant la v3.4 : leur mot de passe apparaît après leur prochaine connexion
+    (ou donne-leur un nouveau mot de passe).
+  - Ne change plus SESSION_SECRET : sinon les mots de passe enregistrés ne s'affichent plus
+    (les élèves peuvent toujours se connecter, mais tu verrais « — »).
+  - Le fichier CSV contient les mots de passe : garde-le pour toi.
   - Après 8 mauvais mots de passe, le compte est bloqué 15 minutes.
   - Sans ADMIN_PASSWORD, le site fonctionne en « mode démo » avec les comptes de config.js
     (c'est ce qui se passe dans l'aperçu Claude).
 
-6) AUDIOS
+7) AUDIOS
   Génère chaque texte du fichier TRANSCRIPTIONS sur speechma, en MP3, avec exactement le nom
   indiqué, et mets-les dans audio/. Sans MP3, l'app lit le texte avec la voix du navigateur.
