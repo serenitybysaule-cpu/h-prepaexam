@@ -8,7 +8,6 @@
 //                                   ne plus la changer une fois définie)
 //   REGISTER        (facultatif)   "off" pour fermer l'inscription libre
 //   REGISTER_HOURS  (facultatif)   durée de l'essai après inscription (défaut 24)
-//   REGISTER_ACCESS (facultatif)   examens ouverts à l'inscription, ex. "goethe-B1,osd-B1" (défaut : tout)
 // =========================================================
 import crypto from "node:crypto";
 
@@ -143,6 +142,8 @@ async function register(req, ctx) {
   const nom = String(b.nom || "").replace(/\s+/g, " ").trim().slice(0, 60), pw = String(b.pw || "").trim();
   if (nom.length < 2) return json({ error: "nom_short" }, 400);
   if (pw.length < 4 || pw.length > 64) return json({ error: "pw_short" }, 400);
+  const exam = String(b.exam || "");                       // un seul examen + niveau, ex. "goethe-B1"
+  if (!/^(goethe|osd)-(A1|A2|B1|B2)$/.test(exam)) return json({ error: "exam_missing" }, 400);
   // anti-abus : 5 inscriptions max par appareil/connexion et par 24 h
   const ip = (ctx && ctx.ip) || req.headers.get("x-nf-client-connection-ip") || req.headers.get("x-forwarded-for") || "?";
   const rk = "reg/" + crypto.createHash("sha256").update(String(ip)).digest("hex").slice(0, 24);
@@ -153,9 +154,8 @@ async function register(req, ctx) {
   for (let i = 0; i < 30 && !id; i++) { const c = base + "-" + (100 + crypto.randomInt(900)); if (!(await getJ("users/" + c))) id = c; }
   if (!id) return json({ error: "server" }, 500);
   const hours = Math.max(1, Math.min(24 * 60, Number(process.env.REGISTER_HOURS) || 24));
-  const acc = cleanAcces(String(process.env.REGISTER_ACCESS || "*").split(",").map(x => x.trim()));
   const finAt = new Date(Date.now() + hours * 36e5).toISOString();
-  const u = { id, nom, created: nowIso(), role: "student", pwv: 0, acces: acc.length ? acc : ["*"], finAt, fin: finAt.slice(0, 10), actif: true, source: "inscription", lastLogin: nowIso(), logins: 1 };
+  const u = { id, nom, created: nowIso(), role: "student", pwv: 0, acces: [exam], finAt, fin: finAt.slice(0, 10), actif: true, source: "inscription", lastLogin: nowIso(), logins: 1 };
   setPw(u, pw);
   await setJ("users/" + id, u);
   rl.n++; await setJ(rk, rl);
